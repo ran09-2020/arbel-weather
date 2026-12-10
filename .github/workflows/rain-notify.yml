@@ -1,0 +1,29 @@
+name: Rain & Morning Watch Notifications
+
+on:
+  schedule:
+    # Run every 15 minutes (covers 06:30 Israel morning alert, temporary hourly test today, and smart rain alerts)
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      force_test:
+        description: 'Send a test notification immediately'
+        required: false
+        default: 'false'
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run weather watch notification check
+        env:
+          FORCE_TEST: ${{ github.event.inputs.force_test || 'false' }}
+        run: node scripts/rain-notify.mjs

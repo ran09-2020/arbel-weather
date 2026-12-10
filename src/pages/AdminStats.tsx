@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
-import { Globe, Users, Eye, Clock, MapPin, Monitor, Smartphone } from 'lucide-react';
+import { Globe, Users, Eye, Clock, MapPin, Monitor, Smartphone, Radio, CheckCircle2, RefreshCw } from 'lucide-react';
+import { fetchStationConfig, saveStationConfig, StationConfig, StationId } from '@/services/weatherService';
 
 export default function AdminStats() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -11,6 +12,12 @@ export default function AdminStats() {
   const [views, setViews] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState<'real' | 'admin'>('real');
   const [chartMode, setChartMode] = useState<'pages' | 'days' | 'months'>('pages');
+
+  const [stationConfig, setStationConfig] = useState<StationConfig | null>(null);
+  const [selectedStation, setSelectedStation] = useState<StationId>('IREIHA4');
+  const [cutoverDateInput, setCutoverDateInput] = useState<string>('2026-11-22');
+  const [savingStation, setSavingStation] = useState(false);
+  const [stationSaveSuccess, setStationSaveSuccess] = useState(false);
   
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,8 +25,30 @@ export default function AdminStats() {
       setIsAuthenticated(true);
       localStorage.setItem('arbel_admin', 'true');
       fetchStats();
+      loadStationSettings();
     } else {
       alert('סיסמה שגויה');
+    }
+  };
+
+  const loadStationSettings = async () => {
+    const cfg = await fetchStationConfig(true);
+    setStationConfig(cfg);
+    setSelectedStation(cfg.activeStation);
+    setCutoverDateInput(cfg.cutoverDate);
+  };
+
+  const handleSaveStation = async (newStation: StationId) => {
+    setSavingStation(true);
+    setStationSaveSuccess(false);
+    try {
+      const updated = await saveStationConfig(newStation, cutoverDateInput);
+      setStationConfig(updated);
+      setSelectedStation(updated.activeStation);
+      setStationSaveSuccess(true);
+      setTimeout(() => setStationSaveSuccess(false), 4000);
+    } finally {
+      setSavingStation(false);
     }
   };
 
@@ -62,6 +91,8 @@ export default function AdminStats() {
   // Analytics Logic
   const filteredViews = views.filter(v =>
     v.path !== '[תיקון גשם]' &&
+    v.path !== '[הגדרת תחנה]' &&
+    v.path !== '[התראת שעון]' &&
     (activeTab === 'admin' ? v.path.startsWith('[מנהל]') : !v.path.startsWith('[מנהל]'))
   );
 
@@ -116,12 +147,83 @@ export default function AdminStats() {
         <header className="flex flex-col sm:flex-row justify-between items-center gap-4">
           <h1 className="text-3xl font-bold text-gray-800 dark:text-white flex items-center gap-2">
             <Globe className="w-8 h-8 text-blue-500" />
-            לוח בקרה - אנליטיקס
+            לוח בקרה - ניהול ואנליטיקס
           </h1>
-          <button onClick={fetchStats} className="px-4 py-2 bg-gray-200 dark:bg-gray-700 rounded hover:bg-gray-300 dark:hover:bg-gray-600 transition text-gray-800 dark:text-white">
+          <button onClick={() => { fetchStats(); loadStationSettings(); }} className="px-4 py-2 bg-gray-200 dark:bg-gray-700 rounded hover:bg-gray-300 dark:hover:bg-gray-600 transition text-gray-800 dark:text-white">
             רענן נתונים
           </button>
         </header>
+
+        {/* Station Switcher Card */}
+        <div className="bg-white dark:bg-gray-800 p-6 rounded-xl shadow border border-blue-500/20">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Radio className="w-6 h-6 text-emerald-500 animate-pulse" />
+                <h2 className="text-xl font-bold text-gray-800 dark:text-white">
+                  תחנה מטאורולוגית פעילה (Weather Underground)
+                </h2>
+                <span className="px-3 py-1 text-xs font-bold rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300" dir="ltr">
+                  {stationConfig?.activeStation || 'IREIHA4'}
+                </span>
+              </div>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                כל הנתונים עד לתאריך ההחלפה נשלפים מ-<strong>IREIHA8</strong>, ומתאריך ההחלפה והלאה נשלפים מהתחנה הפעילה שבחרת.
+              </p>
+              {stationSaveSuccess && (
+                <div className="flex items-center gap-1.5 text-sm text-emerald-600 dark:text-emerald-400 font-medium">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>התחנה עודכנה ונשמרה בענן עבור כל הדפדפנים והמכשירים!</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <div className="flex flex-col">
+                <label className="text-xs text-gray-500 dark:text-gray-400 mb-1">תאריך תחילת מעבר:</label>
+                <input
+                  type="date"
+                  value={cutoverDateInput}
+                  onChange={(e) => setCutoverDateInput(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-gray-800 dark:text-white text-sm"
+                  dir="ltr"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-4 sm:pt-5">
+                <button
+                  type="button"
+                  disabled={savingStation}
+                  onClick={() => handleSaveStation('IREIHA4')}
+                  className={`px-4 py-2 rounded-lg font-bold text-sm transition flex items-center gap-2 ${
+                    (stationConfig?.activeStation || selectedStation) === 'IREIHA4'
+                      ? 'bg-emerald-600 text-white shadow-md'
+                      : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                  }`}
+                >
+                  {savingStation && selectedStation === 'IREIHA4' && <RefreshCw className="w-4 h-4 animate-spin" />}
+                  <span dir="ltr">IREIHA4</span>
+                  {(stationConfig?.activeStation || selectedStation) === 'IREIHA4' && <span>(פעילה)</span>}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={savingStation}
+                  onClick={() => handleSaveStation('IREIHA8')}
+                  className={`px-4 py-2 rounded-lg font-bold text-sm transition flex items-center gap-2 ${
+                    (stationConfig?.activeStation || selectedStation) === 'IREIHA8'
+                      ? 'bg-blue-600 text-white shadow-md'
+                      : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                  }`}
+                >
+                  {savingStation && selectedStation === 'IREIHA8' && <RefreshCw className="w-4 h-4 animate-spin" />}
+                  <span dir="ltr">IREIHA8</span>
+                  {(stationConfig?.activeStation || selectedStation) === 'IREIHA8' && <span>(פעילה)</span>}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
 
         {loading ? (
           <div className="text-center py-10 text-gray-500 dark:text-gray-400">טוען נתונים...</div>

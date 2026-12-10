@@ -16,6 +16,188 @@ const LOCAL_OVERRIDES_KEY = 'arbel_rain_overrides_v1';
 let cachedOverrides: Record<string, RainOverrideEntry> | null = null;
 let lastOverridesFetch = 0;
 
+export type StationId = 'IREIHA8' | 'IREIHA4';
+
+export interface StationTimelineEntry {
+  fromDate: string; // YYYY-MM-DD
+  stationId: StationId;
+}
+
+export interface StationConfig {
+  activeStation: StationId;
+  cutoverDate: string; // YYYY-MM-DD
+  timeline: StationTimelineEntry[];
+  updatedAt: string;
+}
+
+const STATION_CONFIG_PATH = '[הגדרת תחנה]';
+const LOCAL_STATION_CONFIG_KEY = 'arbel_station_config_v1';
+const DEFAULT_CUTOVER_DATE = '2026-11-22';
+
+const DEFAULT_STATION_CONFIG: StationConfig = {
+  activeStation: 'IREIHA4',
+  cutoverDate: DEFAULT_CUTOVER_DATE,
+  timeline: [
+    { fromDate: '2000-01-01', stationId: 'IREIHA8' },
+    { fromDate: DEFAULT_CUTOVER_DATE, stationId: 'IREIHA4' },
+  ],
+  updatedAt: '2026-11-22T00:00:00.000Z',
+};
+
+let cachedStationConfig: StationConfig | null = null;
+let lastStationConfigFetch = 0;
+
+function getLocalStationConfig(): StationConfig | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_STATION_CONFIG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && (parsed.activeStation === 'IREIHA4' || parsed.activeStation === 'IREIHA8')) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function setLocalStationConfig(config: StationConfig) {
+  try {
+    localStorage.setItem(LOCAL_STATION_CONFIG_KEY, JSON.stringify(config));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function fetchStationConfig(forceRefresh = false): Promise<StationConfig> {
+  const now = Date.now();
+  if (!forceRefresh && cachedStationConfig && now - lastStationConfigFetch < 10_000) {
+    return cachedStationConfig;
+  }
+
+  let config: StationConfig = getLocalStationConfig() || DEFAULT_STATION_CONFIG;
+
+  if (supabase) {
+    try {
+      const { data, error } = await (supabase as any)
+        .from('arbel_weather_page_views')
+        .select('*')
+        .eq('path', STATION_CONFIG_PATH)
+        .order('created_at', { ascending: false })
+        .limit(10);
+
+      if (!error && Array.isArray(data) && data.length > 0) {
+        for (const row of data) {
+          try {
+            const parsed = JSON.parse(row.user_agent);
+            if (parsed && (parsed.activeStation === 'IREIHA4' || parsed.activeStation === 'IREIHA8')) {
+              config = {
+                activeStation: parsed.activeStation,
+                cutoverDate: parsed.cutoverDate || DEFAULT_CUTOVER_DATE,
+                timeline: Array.isArray(parsed.timeline) && parsed.timeline.length > 0
+                  ? parsed.timeline
+                  : [
+                      { fromDate: '2000-01-01', stationId: 'IREIHA8' },
+                      { fromDate: parsed.cutoverDate || DEFAULT_CUTOVER_DATE, stationId: parsed.activeStation },
+                    ],
+                updatedAt: row.created_at || parsed.updatedAt || new Date().toISOString(),
+              };
+              setLocalStationConfig(config);
+              break;
+            }
+          } catch {
+            // ignore malformed row
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Could not fetch station config from Supabase, using default/local config:', err);
+    }
+  }
+
+  cachedStationConfig = config;
+  lastStationConfigFetch = now;
+  return config;
+}
+
+export async function saveStationConfig(
+  activeStation: StationId,
+  cutoverDate: string = getTodayDateKey()
+): Promise<StationConfig> {
+  const cleanDate = normalizeDateKey(cutoverDate);
+  const existing = await fetchStationConfig(true);
+
+  // Build updated timeline preserving prior history segments before cleanDate
+  const filteredTimeline = (existing.timeline || [
+    { fromDate: '2000-01-01', stationId: 'IREIHA8' as StationId },
+  ]).filter((entry) => entry.fromDate < cleanDate);
+
+  if (filteredTimeline.length === 0) {
+    filteredTimeline.push({
+      fromDate: '2000-01-01',
+      stationId: activeStation === 'IREIHA4' ? 'IREIHA8' : 'IREIHA4',
+    });
+  }
+
+  filteredTimeline.push({
+    fromDate: cleanDate,
+    stationId: activeStation,
+  });
+
+  const newConfig: StationConfig = {
+    activeStation,
+    cutoverDate: cleanDate,
+    timeline: filteredTimeline,
+    updatedAt: new Date().toISOString(),
+  };
+
+  setLocalStationConfig(newConfig);
+  cachedStationConfig = newConfig;
+  lastStationConfigFetch = Date.now();
+
+  if (supabase) {
+    try {
+      const { error } = await (supabase as any).from('arbel_weather_page_views').insert([
+        {
+          visitor_id: RAIN_OVERRIDE_UUID,
+          path: STATION_CONFIG_PATH,
+          user_agent: JSON.stringify(newConfig),
+          country: 'Admin',
+          region: activeStation,
+        },
+      ]);
+      if (error) {
+        console.error('Supabase insert station config error:', error);
+      }
+    } catch (err) {
+      console.error('Failed to save station config to Supabase:', err);
+    }
+  }
+
+  return newConfig;
+}
+
+export function resolveStationForDate(dateStr?: string, config: StationConfig = cachedStationConfig || DEFAULT_STATION_CONFIG): StationId {
+  if (!dateStr || isToday(dateStr.replace(/-/g, ''))) {
+    return config.activeStation;
+  }
+  const dateKey = normalizeDateKey(dateStr);
+  const timeline = config.timeline && config.timeline.length > 0
+    ? [...config.timeline].sort((a, b) => a.fromDate.localeCompare(b.fromDate))
+    : [
+        { fromDate: '2000-01-01', stationId: 'IREIHA8' as StationId },
+        { fromDate: config.cutoverDate || DEFAULT_CUTOVER_DATE, stationId: config.activeStation },
+      ];
+
+  let chosen: StationId = 'IREIHA8';
+  for (const item of timeline) {
+    if (dateKey >= item.fromDate) {
+      chosen = item.stationId;
+    }
+  }
+  return chosen;
+}
+
 export function getTodayDateKey(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -344,8 +526,8 @@ const EDGE_FUNCTION_URL = SUPABASE_URL ? `${SUPABASE_URL}/functions/v1/weather-p
 const API_URL = 'https://api.weather.com/v2/pws/observations/current';
 const HISTORY_API_URL = 'https://api.weather.com/v2/pws/history/daily';
 const HISTORY_ALL_API_URL = 'https://api.weather.com/v2/pws/history/all';
-const STATION_ID = 'IREIHA8';
-const API_KEY = '4832c76ac9de49d2b2c76ac9de89d293';
+const STATION_ID = 'IREIHA4';
+const API_KEY = '38843443ec5f4f7d843443ec5f7f7d0a';
 
 // Helper function to safely parse JSON from a Response
 async function safeJsonParse<T>(response: Response): Promise<T | null> {
@@ -447,7 +629,7 @@ function calculateSummaryFromDetailed(observations: DetailedObservation[], date:
   const obsTimeUtc = requestedDate.toISOString();
 
   return {
-    stationID: 'IREIHA8',
+    stationID: resolveStationForDate(date),
     tz: 'Asia/Jerusalem',
     obsTimeUtc: obsTimeUtc,
     obsTimeLocal: obsTimeLocal,
@@ -489,16 +671,47 @@ function calculateSummaryFromDetailed(observations: DetailedObservation[], date:
   };
 }
 
-// Helper to fetch from Edge Function (direct API calls don't work due to CORS)
+// Helper to fetch weather data (uses direct WU API with dynamic stationId per date, with Edge Function fallback)
 async function fetchWithProxy(endpoint: 'current' | 'history/daily' | 'history/all', date?: string): Promise<Response> {
-  // Check if Edge Function is configured
-  if (!EDGE_FUNCTION_URL || !SUPABASE_ANON_KEY) {
-    console.error('Edge Function not configured. SUPABASE_URL:', !!SUPABASE_URL, 'ANON_KEY:', !!SUPABASE_ANON_KEY);
-    throw new Error('שירות מזג האוויר לא מוגדר. אנא בדוק את הגדרות המערכת.');
+  const stationConfig = await fetchStationConfig();
+  const targetStation = resolveStationForDate(date, stationConfig);
+
+  let directUrl: string;
+  switch (endpoint) {
+    case 'current':
+      directUrl = `${API_URL}?stationId=${targetStation}&format=json&units=m&apiKey=${API_KEY}`;
+      break;
+    case 'history/daily':
+      directUrl = `${HISTORY_API_URL}?stationId=${targetStation}&format=json&units=m&date=${date}&apiKey=${API_KEY}`;
+      break;
+    case 'history/all':
+      directUrl = `${HISTORY_ALL_API_URL}?stationId=${targetStation}&format=json&units=m&date=${date}&apiKey=${API_KEY}`;
+      break;
   }
 
   try {
-    console.log(`Calling Edge Function: ${endpoint}${date ? ` for ${date}` : ''}`);
+    console.log(`Fetching WU [${targetStation}]: ${endpoint}${date ? ` for ${date}` : ''}`);
+    const directResponse = await fetch(directUrl, {
+      headers: {
+        'Accept': 'application/json',
+      },
+    });
+
+    if (directResponse.ok) {
+      return directResponse;
+    }
+    console.warn(`Direct WU API returned ${directResponse.status} for ${targetStation}, trying proxy if available...`);
+  } catch (directErr) {
+    console.warn(`Direct WU API request failed for ${targetStation}:`, directErr);
+  }
+
+  // Fallback to Edge Function if configured
+  if (!EDGE_FUNCTION_URL || !SUPABASE_ANON_KEY) {
+    throw new Error('לא ניתן להתחבר לשירות מזג האוויר. אנא נסה שוב.');
+  }
+
+  try {
+    console.log(`Calling Edge Function: ${endpoint}${date ? ` for ${date}` : ''} (station: ${targetStation})`);
     
     const response = await fetch(EDGE_FUNCTION_URL, {
       method: 'POST',
@@ -506,7 +719,7 @@ async function fetchWithProxy(endpoint: 'current' | 'history/daily' | 'history/a
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
       },
-      body: JSON.stringify({ endpoint, date }),
+      body: JSON.stringify({ endpoint, date, stationId: targetStation }),
     });
     
     if (!response.ok) {

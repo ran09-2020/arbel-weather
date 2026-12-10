@@ -1,8 +1,8 @@
 const WEATHER_API_BASE = 'https://api.weather.com/v2/pws';
-const STATION_ID = 'IREIHA8';
+const DEFAULT_STATION_ID = 'IREIHA4';
 
 // API key from environment secret
-const API_KEY = Deno.env.get('WEATHER_API_KEY');
+const API_KEY = Deno.env.get('WEATHER_API_KEY') || '38843443ec5f4f7d843443ec5f7f7d0a';
 
 console.log('WEATHER_API_KEY configured:', !!API_KEY, API_KEY ? `(${API_KEY.substring(0, 4)}...) length=${API_KEY.length}` : '(missing)');
 
@@ -15,6 +15,7 @@ const corsHeaders = {
 interface RequestBody {
   endpoint: 'current' | 'history/daily' | 'history/all';
   date?: string; // YYYYMMDD format for history endpoints
+  stationId?: string;
 }
 
 Deno.serve(async (req: Request) => {
@@ -33,13 +34,14 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const { endpoint, date }: RequestBody = await req.json();
+    const { endpoint, date, stationId }: RequestBody = await req.json();
+    const activeStation = stationId === 'IREIHA8' || stationId === 'IREIHA4' ? stationId : DEFAULT_STATION_ID;
 
     let url: string;
     
     switch (endpoint) {
       case 'current':
-        url = `${WEATHER_API_BASE}/observations/current?stationId=${STATION_ID}&format=json&units=m&apiKey=${API_KEY}`;
+        url = `${WEATHER_API_BASE}/observations/current?stationId=${activeStation}&format=json&units=m&apiKey=${API_KEY}`;
         break;
       case 'history/daily':
         if (!date) {
@@ -48,7 +50,7 @@ Deno.serve(async (req: Request) => {
             { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           );
         }
-        url = `${WEATHER_API_BASE}/history/daily?stationId=${STATION_ID}&format=json&units=m&date=${date}&apiKey=${API_KEY}`;
+        url = `${WEATHER_API_BASE}/history/daily?stationId=${activeStation}&format=json&units=m&date=${date}&apiKey=${API_KEY}`;
         break;
       case 'history/all':
         if (!date) {
@@ -57,7 +59,7 @@ Deno.serve(async (req: Request) => {
             { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           );
         }
-        url = `${WEATHER_API_BASE}/history/all?stationId=${STATION_ID}&format=json&units=m&date=${date}&apiKey=${API_KEY}`;
+        url = `${WEATHER_API_BASE}/history/all?stationId=${activeStation}&format=json&units=m&date=${date}&apiKey=${API_KEY}`;
         break;
       default:
         return new Response(

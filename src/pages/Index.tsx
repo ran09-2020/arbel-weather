@@ -50,6 +50,11 @@ export default function Index() {
             <span data-ev-id="ev_a91172b177" className="flex items-center gap-2">
               <span data-ev-id="ev_c62f0c7828" className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
               תחנה מקוונת
+              {typeof window !== 'undefined' && localStorage.getItem('arbel_admin') === 'true' && weather?.stationID && (
+                <span className="px-2 py-0.5 text-xs font-mono font-semibold rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30" dir="ltr">
+                  {weather.stationID}
+                </span>
+              )}
             </span>
             <span data-ev-id="ev_610ed3e8be">עדכון אחרון: {lastUpdated ? lastUpdated.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit', hour12: false }) : '--:--'}</span>
             <span data-ev-id="ev_610ed3e8be">מיקום: ריחן, ישראל</span>

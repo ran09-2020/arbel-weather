@@ -1,9 +1,17 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router';
 import { ChevronRight, ChevronLeft, Loader2, Download } from 'lucide-react';
 import { fetchHistoricalData } from '@/services/weatherService';
 import type { HistoricalObservation } from '@/services/weatherService';
 
-type ViewMode = 'daily' | 'weekly' | 'monthly' | 'yearly';
+type ViewMode = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'rainEpisode';
+
+const MEASURABLE_RAIN_MM = 1.0;
+const RAIN_EPISODE_SCAN_DAYS = 45;
+
+function toInputDateValue(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 const HEBREW_MONTHS = [
 'ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני',
@@ -14,7 +22,8 @@ const MODE_LABELS: Record<ViewMode, string> = {
   daily: 'יומי',
   weekly: 'שבועי',
   monthly: 'חודשי',
-  yearly: 'שנתי'
+  yearly: 'שנתי',
+  rainEpisode: 'פרק גשם'
 };
 
 const WIND_DIRECTIONS_HEBREW: Record<string, string> = {
@@ -90,143 +99,225 @@ interface SummaryData {
   rainyDays: {date: string;fullDate: string;amount: number;}[];
   raniestDay: {date: string;amount: number;} | null;
   periodLabel: string;
+  episodeNote?: string;
 }
 
 export function HistorySummary() {
-  const [viewMode, setViewMode] = useState<ViewMode>('monthly');
-  const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
-  const [selectedDay, setSelectedDay] = useState(new Date().getDate());
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialModeParam = searchParams.get('mode') as ViewMode | null;
+  const isValidInitialMode = initialModeParam && ['daily', 'weekly', 'monthly', 'yearly', 'rainEpisode'].includes(initialModeParam);
+  const initialEpParam = searchParams.get('ep') === 'custom' ? 'custom' : 'auto';
+  const initialFromParam = searchParams.get('from');
+  const initialToParam = searchParams.get('to');
+
+  const [viewMode, setViewMode] = useState<ViewMode>(isValidInitialMode ? initialModeParam! : 'monthly');
+  const [selectedYear, setSelectedYear] = useState(() => {
+    const y = Number(searchParams.get('year'));
+    return y >= 2015 && y <= 2100 ? y : new Date().getFullYear();
+  });
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const m = searchParams.get('month');
+    const num = m !== null ? Number(m) : NaN;
+    return !isNaN(num) && num >= 0 && num <= 11 ? num : new Date().getMonth();
+  });
+  const [selectedDay, setSelectedDay] = useState(() => {
+    const d = Number(searchParams.get('day'));
+    return d >= 1 && d <= 31 ? d : new Date().getDate();
+  });
   const [loading, setLoading] = useState(false);
   const [loadingProgress, setLoadingProgress] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [summaryData, setSummaryData] = useState<SummaryData | null>(null);
+  const [episodeMode, setEpisodeMode] = useState<'auto' | 'custom'>(initialEpParam);
+  const [customStartDate, setCustomStartDate] = useState<string>(() => {
+    if (initialFromParam && /^\d{4}-\d{2}-\d{2}$/.test(initialFromParam)) return initialFromParam;
+    const d = new Date();
+    d.setDate(d.getDate() - 10);
+    return toInputDateValue(d);
+  });
+  const [customEndDate, setCustomEndDate] = useState<string>(() => {
+    if (initialToParam && /^\d{4}-\d{2}-\d{2}$/.test(initialToParam)) return initialToParam;
+    return toInputDateValue(new Date());
+  });
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvContent, setCsvContent] = useState('');
   const [csvContentDataOnly, setCsvContentDataOnly] = useState('');
+  const autoLoadedRef = useRef(false);
 
   const fetchData = useCallback(async () => {
+    // Sync URL search params so the active report link can be shared directly
+    const nextParams = new URLSearchParams();
+    nextParams.set('mode', viewMode);
+    if (viewMode === 'rainEpisode') {
+      if (episodeMode === 'custom') {
+        nextParams.set('ep', 'custom');
+        nextParams.set('from', customStartDate);
+        nextParams.set('to', customEndDate);
+      }
+    } else {
+      nextParams.set('year', String(selectedYear));
+      if (viewMode !== 'yearly') nextParams.set('month', String(selectedMonth));
+      if (viewMode === 'daily' || viewMode === 'weekly') nextParams.set('day', String(selectedDay));
+    }
+    setSearchParams(nextParams, { replace: true });
+
     setLoading(true);
     setError(null);
     setLoadingProgress('');
 
     try {
-      let startDate: Date;
-      let endDate: Date;
-      let periodLabel: string;
-
-      if (viewMode === 'daily') {
-        startDate = new Date(selectedYear, selectedMonth, selectedDay);
-        endDate = startDate;
-        periodLabel = `${selectedDay} ${HEBREW_MONTHS[selectedMonth]} ${selectedYear}`;
-      } else if (viewMode === 'weekly') {
-        startDate = new Date(selectedYear, selectedMonth, selectedDay);
-        const dayOfWeek = startDate.getDay();
-        startDate.setDate(startDate.getDate() - dayOfWeek);
-        endDate = new Date(startDate);
-        endDate.setDate(endDate.getDate() + 6);
-        periodLabel = `שבוע ${startDate.toLocaleDateString('he-IL')} - ${endDate.toLocaleDateString('he-IL')}`;
-      } else if (viewMode === 'monthly') {
-        startDate = new Date(selectedYear, selectedMonth, 1);
-        endDate = new Date(selectedYear, selectedMonth + 1, 0);
-        periodLabel = `${HEBREW_MONTHS[selectedMonth]} ${selectedYear}`;
-      } else {
-        // Yearly - Rain year in Israel: August 1 to July 31
-        // selectedYear represents the END year of the rain year
-        // e.g., "שנת גשם 2024" = August 1 of previous year to July 31, 2024
-        startDate = new Date(selectedYear - 1, 7, 1); // August 1 of previous year
-        endDate = new Date(selectedYear, 6, 31); // July 31 of selected year
-        periodLabel = `שנת גשם ${selectedYear - 1}/${selectedYear}`;
-      }
-
       const dailyData: HistoricalObservation[] = [];
       const today = new Date();
       today.setHours(0, 0, 0, 0);
 
-      // Determine actual end date (can't fetch future data)
-      const actualEndDate = endDate <= today ? endDate : today;
-      
-      // DEBUG: Log date range calculation
-      console.log('=== DATE RANGE DEBUG ===');
-      console.log('startDate:', startDate.toISOString());
-      console.log('endDate:', endDate.toISOString());
-      console.log('today:', today.toISOString());
-      console.log('actualEndDate:', actualEndDate.toISOString());
-      console.log('========================');
+      let startDate: Date;
+      let endDate: Date;
+      let actualEndDate: Date;
+      let periodLabel: string;
+      let totalDays = 1;
+      let episodeNote: string | undefined;
 
-      // Scan BACKWARDS from end date to start date
-      // This way we find recent data first and stop when we hit a gap before the station started
-      const currentDate = new Date(actualEndDate);
+      if (viewMode === 'rainEpisode' && episodeMode === 'auto') {
+        actualEndDate = new Date(today);
+        endDate = new Date(today);
+        startDate = new Date(today);
+        startDate.setDate(startDate.getDate() - RAIN_EPISODE_SCAN_DAYS);
 
-      // Track consecutive failures to exit early if no data exists
-      let consecutiveFailures = 0;
-      const MAX_CONSECUTIVE_FAILURES = 14; // 2 weeks of no data = stop
+        const currentDate = new Date(today);
+        let inEpisode = false;
+        let scanned = 0;
 
-      const totalDays = Math.ceil((actualEndDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-      let fetchedDays = 0;
+        while (scanned < RAIN_EPISODE_SCAN_DAYS) {
+          scanned++;
+          setLoadingProgress(`סורק פרק גשם אחרון (${scanned}/${RAIN_EPISODE_SCAN_DAYS} ימים)...`);
+          const dateStr = `${currentDate.getFullYear()}${String(currentDate.getMonth() + 1).padStart(2, '0')}${String(currentDate.getDate()).padStart(2, '0')}`;
 
-      while (currentDate >= startDate) {
-        const dateStr = `${currentDate.getFullYear()}${String(currentDate.getMonth() + 1).padStart(2, '0')}${String(currentDate.getDate()).padStart(2, '0')}`;
+          try {
+            const data = await fetchHistoricalData(dateStr);
+            const precip = data?.metric?.precipTotal ?? 0;
 
-        // Update progress
-        fetchedDays++;
-        if (viewMode === 'yearly' || viewMode === 'monthly') {
-          setLoadingProgress(`${fetchedDays}/${totalDays} ימים (${Math.round(fetchedDays / totalDays * 100)}%)`);
-        }
-
-        try {
-          const data = await fetchHistoricalData(dateStr);
-          console.log(`[${dateStr}] fetchHistoricalData returned:`, data ? 'DATA' : 'NULL');
-          
-          if (data) {
-            console.log(`[${dateStr}] obsTimeLocal=${data.obsTimeLocal}, obsTimeUtc=${data.obsTimeUtc}`);
-            
-            // Check for duplicates - only add if this date doesn't already exist
-            const dataDate = new Date(data.obsTimeLocal || data.obsTimeUtc).toDateString();
-            const isDuplicate = dailyData.some(d => {
-              const existingDate = new Date(d.obsTimeLocal || d.obsTimeUtc).toDateString();
-              return existingDate === dataDate;
-            });
-            
-            console.log(`[${dateStr}] dataDate=${dataDate}, isDuplicate=${isDuplicate}, dailyData.length=${dailyData.length}`);
-            
-            if (!isDuplicate) {
-              dailyData.push(data);
-              console.log(`[${dateStr}] ADDED to dailyData`);
-            } else {
-              console.log(`[${dateStr}] SKIPPED as duplicate`);
+            if (data && precip >= MEASURABLE_RAIN_MM) {
+              inEpisode = true;
+              const dataDate = new Date(data.obsTimeLocal || data.obsTimeUtc).toDateString();
+              const isDuplicate = dailyData.some(
+                (d) => new Date(d.obsTimeLocal || d.obsTimeUtc).toDateString() === dataDate
+              );
+              if (!isDuplicate) {
+                dailyData.push(data);
+              }
+            } else if (inEpisode) {
+              // Ended consecutive measurable rain sequence
+              break;
             }
-            consecutiveFailures = 0; // Reset on success
-          } else {
-            console.log(`[${dateStr}] No data returned`);
-            consecutiveFailures++;
+          } catch (err) {
+            console.error(`[${dateStr}] ERROR scanning rain episode:`, err);
+            if (inEpisode) break;
           }
-        } catch (err) {
-          console.error(`[${dateStr}] ERROR:`, err);
-          consecutiveFailures++;
+
+          currentDate.setDate(currentDate.getDate() - 1);
+          await new Promise((resolve) => setTimeout(resolve, 40));
         }
 
-        // Exit early if we found data before but now hit a long gap (reached before station started)
-        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES && dailyData.length > 0) {
-          break;
-        }
+        setLoadingProgress('');
 
-        // If no data at all after scanning reasonable portion, give up
-        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES * 3 && dailyData.length === 0) {
-          setError(`לא נמצאו נתונים לתקופה זו`);
+        if (dailyData.length === 0) {
+          setError(`לא נמצא פרק גשם מדיד (≥ ${MEASURABLE_RAIN_MM} מ"מ ביממה) ב-${RAIN_EPISODE_SCAN_DAYS} הימים האחרונים`);
           setSummaryData(null);
-          setLoadingProgress('');
           return;
         }
 
-        currentDate.setDate(currentDate.getDate() - 1); // Go backwards
+        totalDays = dailyData.length;
+        periodLabel = 'פרק גשם אחרון';
+        episodeNote = `גשם מדיד מוגדר ככמות של לפחות ${MEASURABLE_RAIN_MM.toFixed(1)} מ"מ ביממה. הפרק מציג את רצף הימים העוקבים האחרון שעמד בסף זה.`;
+      } else {
+        if (viewMode === 'rainEpisode') {
+          startDate = new Date(`${customStartDate}T00:00:00`);
+          endDate = new Date(`${customEndDate}T00:00:00`);
+          if (isNaN(startDate.getTime()) || isNaN(endDate.getTime()) || startDate > endDate) {
+            setError('טווח התאריכים שנבחר אינו תקין');
+            setSummaryData(null);
+            return;
+          }
+          periodLabel = `פרק גשם (${startDate.toLocaleDateString('he-IL')} - ${endDate.toLocaleDateString('he-IL')})`;
+          episodeNote = `גשם מדיד מוגדר ככמות של לפחות ${MEASURABLE_RAIN_MM.toFixed(1)} מ"מ ביממה. בטווח התאריכים הנבחר מוצג סיכום המערכת המלא, וברשימת הימים הגשומים מוצגים הימים המדידים (≥ ${MEASURABLE_RAIN_MM.toFixed(1)} מ"מ).`;
+        } else if (viewMode === 'daily') {
+          startDate = new Date(selectedYear, selectedMonth, selectedDay);
+          endDate = startDate;
+          periodLabel = `${selectedDay} ${HEBREW_MONTHS[selectedMonth]} ${selectedYear}`;
+        } else if (viewMode === 'weekly') {
+          startDate = new Date(selectedYear, selectedMonth, selectedDay);
+          const dayOfWeek = startDate.getDay();
+          startDate.setDate(startDate.getDate() - dayOfWeek);
+          endDate = new Date(startDate);
+          endDate.setDate(endDate.getDate() + 6);
+          periodLabel = `שבוע ${startDate.toLocaleDateString('he-IL')} - ${endDate.toLocaleDateString('he-IL')}`;
+        } else if (viewMode === 'monthly') {
+          startDate = new Date(selectedYear, selectedMonth, 1);
+          endDate = new Date(selectedYear, selectedMonth + 1, 0);
+          periodLabel = `${HEBREW_MONTHS[selectedMonth]} ${selectedYear}`;
+        } else {
+          // Yearly - Rain year in Israel: August 1 to July 31
+          startDate = new Date(selectedYear - 1, 7, 1);
+          endDate = new Date(selectedYear, 6, 31);
+          periodLabel = `שנת גשם ${selectedYear - 1}/${selectedYear}`;
+        }
 
-        // Shorter delay for faster modes
-        const delay = viewMode === 'yearly' ? 30 : viewMode === 'monthly' ? 50 : 100;
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        // Determine actual end date (can't fetch future data)
+        actualEndDate = endDate <= today ? endDate : today;
+
+        // Scan BACKWARDS from end date to start date
+        const currentDate = new Date(actualEndDate);
+        let consecutiveFailures = 0;
+        const MAX_CONSECUTIVE_FAILURES = 14;
+        totalDays = Math.ceil((actualEndDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+        let fetchedDays = 0;
+
+        while (currentDate >= startDate) {
+          const dateStr = `${currentDate.getFullYear()}${String(currentDate.getMonth() + 1).padStart(2, '0')}${String(currentDate.getDate()).padStart(2, '0')}`;
+
+          fetchedDays++;
+          if (viewMode === 'yearly' || viewMode === 'monthly' || viewMode === 'rainEpisode') {
+            setLoadingProgress(`${fetchedDays}/${totalDays} ימים (${Math.round(fetchedDays / totalDays * 100)}%)`);
+          }
+
+          try {
+            const data = await fetchHistoricalData(dateStr);
+            if (data) {
+              const dataDate = new Date(data.obsTimeLocal || data.obsTimeUtc).toDateString();
+              const isDuplicate = dailyData.some((d) => {
+                const existingDate = new Date(d.obsTimeLocal || d.obsTimeUtc).toDateString();
+                return existingDate === dataDate;
+              });
+              if (!isDuplicate) {
+                dailyData.push(data);
+              }
+              consecutiveFailures = 0;
+            } else {
+              consecutiveFailures++;
+            }
+          } catch (err) {
+            console.error(`[${dateStr}] ERROR:`, err);
+            consecutiveFailures++;
+          }
+
+          if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES && dailyData.length > 0) {
+            break;
+          }
+
+          if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES * 3 && dailyData.length === 0) {
+            setError(`לא נמצאו נתונים לתקופה זו`);
+            setSummaryData(null);
+            setLoadingProgress('');
+            return;
+          }
+
+          currentDate.setDate(currentDate.getDate() - 1);
+          const delay = viewMode === 'yearly' ? 30 : viewMode === 'monthly' ? 50 : 100;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+
+        setLoadingProgress('');
       }
-
-      setLoadingProgress('');
 
       // Sort data chronologically (since we fetched backwards)
       dailyData.sort((a, b) => {
@@ -273,13 +364,15 @@ export function HistorySummary() {
       let totalPrecip = 0;
       let maxPrecipRate: number | null = null;
 
+      const rainThreshold = viewMode === 'rainEpisode' ? MEASURABLE_RAIN_MM : 0.1;
+
       dailyData.forEach((d) => {
         const precip = d.metric?.precipTotal ?? 0;
         const rate = d.metric?.precipRate ?? null;
         if (rate !== null && (maxPrecipRate === null || rate > maxPrecipRate)) {
           maxPrecipRate = rate;
         }
-        if (precip > 0.1) {
+        if (viewMode === 'rainEpisode' ? precip >= rainThreshold : precip > rainThreshold) {
           const date = new Date(d.obsTimeLocal || d.obsTimeUtc);
           rainyDays.push({
             date: `${date.getDate()}/${date.getMonth() + 1}`,
@@ -379,7 +472,8 @@ export function HistorySummary() {
         totalDaysInPeriod: totalDays,
         rainyDays,
         raniestDay: raniestDay ? { date: raniestDay.date, amount: raniestDay.amount } : null,
-        periodLabel
+        periodLabel,
+        episodeNote
       });
 
     } catch (err) {
@@ -388,7 +482,15 @@ export function HistorySummary() {
       setLoading(false);
       setLoadingProgress('');
     }
-  }, [viewMode, selectedYear, selectedMonth, selectedDay]);
+  }, [viewMode, selectedYear, selectedMonth, selectedDay, episodeMode, customStartDate, customEndDate, setSearchParams]);
+
+  // Auto-load report when opened via a direct URL query param (e.g. ?mode=rainEpisode)
+  useEffect(() => {
+    if (isValidInitialMode && !autoLoadedRef.current) {
+      autoLoadedRef.current = true;
+      fetchData();
+    }
+  }, [isValidInitialMode, fetchData]);
 
   const exportToCSV = useCallback(() => {
     if (!summaryData) return;
@@ -581,7 +683,8 @@ export function HistorySummary() {
         {/* Right arrow - go to NEXT (forward in time) */}
         <button data-ev-id="ev_94814b610d"
         onClick={goToNext}
-        className="p-2 hover:bg-white/10 rounded-lg transition-colors"
+        disabled={viewMode === 'rainEpisode'}
+        className={`p-2 rounded-lg transition-colors ${viewMode === 'rainEpisode' ? 'opacity-20 cursor-not-allowed' : 'hover:bg-white/10'}`}
         title="הבא">
 
           <ChevronRight className="w-5 h-5 text-gray-300" />
@@ -598,46 +701,83 @@ export function HistorySummary() {
             <option data-ev-id="ev_47518e8b0c" value="weekly">שבועי</option>
             <option data-ev-id="ev_f7af560d61" value="monthly">חודשי</option>
             <option data-ev-id="ev_21a7b0f85d" value="yearly">שנתי</option>
+            <option value="rainEpisode">פרק גשם</option>
           </select>
-          
-          {/* Month - hidden for yearly */}
-          {viewMode !== 'yearly' &&
-          <select data-ev-id="ev_37d84697de"
-          value={selectedMonth}
-          onChange={(e) => setSelectedMonth(Number(e.target.value))}
-          className="bg-gray-800 border border-white/20 rounded-lg px-3 py-2 text-white text-sm cursor-pointer [&>option]:bg-gray-800 [&>option]:text-white [&>option:hover]:bg-cyan-600 [&>option:checked]:bg-cyan-500">
 
-              {HEBREW_MONTHS.map((month, i) =>
-            <option data-ev-id="ev_25333b1836" key={i} value={i}>{month}</option>
-            )}
-            </select>
-          }
-          
-          {/* Day - only for daily and weekly */}
-          {(viewMode === 'daily' || viewMode === 'weekly') &&
-          <select data-ev-id="ev_7902470ab7"
-          value={selectedDay}
-          onChange={(e) => setSelectedDay(Number(e.target.value))}
-          className="bg-gray-800 border border-white/20 rounded-lg px-3 py-2 text-white text-sm cursor-pointer [&>option]:bg-gray-800 [&>option]:text-white [&>option:hover]:bg-cyan-600 [&>option:checked]:bg-cyan-500">
+          {viewMode === 'rainEpisode' ? (
+            <>
+              <select
+                value={episodeMode}
+                onChange={(e) => setEpisodeMode(e.target.value as 'auto' | 'custom')}
+                className="bg-gray-800 border border-white/20 rounded-lg px-3 py-2 text-white text-sm cursor-pointer [&>option]:bg-gray-800 [&>option]:text-white"
+              >
+                <option value="auto">זיהוי אוטומטי (פרק אחרון)</option>
+                <option value="custom">בחירת טווח תאריכים</option>
+              </select>
 
-              {days.map((day) =>
-            <option data-ev-id="ev_cbd49c9051" key={day} value={day}>{day}</option>
-            )}
-            </select>
-          }
-          
-          {/* Year */}
-          <select data-ev-id="ev_0706c8a6c5"
-          value={selectedYear}
-          onChange={(e) => setSelectedYear(Number(e.target.value))}
-          className="bg-gray-800 border border-white/20 rounded-lg px-3 py-2 text-white text-sm cursor-pointer [&>option]:bg-gray-800 [&>option]:text-white [&>option:hover]:bg-cyan-600 [&>option:checked]:bg-cyan-500">
+              {episodeMode === 'custom' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-gray-400">מ:</span>
+                  <input
+                    type="date"
+                    value={customStartDate}
+                    onChange={(e) => setCustomStartDate(e.target.value)}
+                    className="bg-gray-800 border border-white/20 rounded-lg px-2.5 py-1.5 text-white text-sm"
+                    dir="ltr"
+                  />
+                  <span className="text-xs text-gray-400">עד:</span>
+                  <input
+                    type="date"
+                    value={customEndDate}
+                    onChange={(e) => setCustomEndDate(e.target.value)}
+                    className="bg-gray-800 border border-white/20 rounded-lg px-2.5 py-1.5 text-white text-sm"
+                    dir="ltr"
+                  />
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Month - hidden for yearly */}
+              {viewMode !== 'yearly' &&
+              <select data-ev-id="ev_37d84697de"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(Number(e.target.value))}
+              className="bg-gray-800 border border-white/20 rounded-lg px-3 py-2 text-white text-sm cursor-pointer [&>option]:bg-gray-800 [&>option]:text-white [&>option:hover]:bg-cyan-600 [&>option:checked]:bg-cyan-500">
 
-            {years.map((year) =>
-            <option data-ev-id="ev_ed977c396f" key={year} value={year}>
-                {viewMode === 'yearly' ? `${year - 1}/${year}` : year}
-              </option>
-            )}
-          </select>
+                  {HEBREW_MONTHS.map((month, i) =>
+                <option data-ev-id="ev_25333b1836" key={i} value={i}>{month}</option>
+                )}
+                </select>
+              }
+              
+              {/* Day - only for daily and weekly */}
+              {(viewMode === 'daily' || viewMode === 'weekly') &&
+              <select data-ev-id="ev_7902470ab7"
+              value={selectedDay}
+              onChange={(e) => setSelectedDay(Number(e.target.value))}
+              className="bg-gray-800 border border-white/20 rounded-lg px-3 py-2 text-white text-sm cursor-pointer [&>option]:bg-gray-800 [&>option]:text-white [&>option:hover]:bg-cyan-600 [&>option:checked]:bg-cyan-500">
+
+                  {days.map((day) =>
+                <option data-ev-id="ev_cbd49c9051" key={day} value={day}>{day}</option>
+                )}
+                </select>
+              }
+              
+              {/* Year */}
+              <select data-ev-id="ev_0706c8a6c5"
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              className="bg-gray-800 border border-white/20 rounded-lg px-3 py-2 text-white text-sm cursor-pointer [&>option]:bg-gray-800 [&>option]:text-white [&>option:hover]:bg-cyan-600 [&>option:checked]:bg-cyan-500">
+
+                {years.map((year) =>
+                <option data-ev-id="ev_ed977c396f" key={year} value={year}>
+                    {viewMode === 'yearly' ? `${year - 1}/${year}` : year}
+                  </option>
+                )}
+              </select>
+            </>
+          )}
           
           {/* View Button */}
           <button data-ev-id="ev_640c58460e"
@@ -670,7 +810,8 @@ export function HistorySummary() {
         {/* Left arrow - go to PREV (back in time) */}
         <button data-ev-id="ev_b2a6f34720"
         onClick={goToPrev}
-        className="p-2 hover:bg-white/10 rounded-lg transition-colors"
+        disabled={viewMode === 'rainEpisode'}
+        className={`p-2 rounded-lg transition-colors ${viewMode === 'rainEpisode' ? 'opacity-20 cursor-not-allowed' : 'hover:bg-white/10'}`}
         title="הקודם">
 
           <ChevronLeft className="w-5 h-5 text-gray-300" />
@@ -681,7 +822,16 @@ export function HistorySummary() {
       {summaryData &&
       <div data-ev-id="ev_ab023aa47c" className="px-4 py-3 text-center border-b border-white/10 bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-cyan-500/10">
           <h2 data-ev-id="ev_4cc843fb69" className="text-xl font-bold text-white">📊 דוח מזג אוויר - {summaryData.periodLabel}</h2>
-          {summaryData.daysWithData < summaryData.totalDaysInPeriod ?
+          {summaryData.episodeNote ? (
+            <div className="mt-1.5 space-y-1">
+              <p className="text-sm text-cyan-300 font-medium">
+                {summaryData.actualDateRange.start} - {summaryData.actualDateRange.end} ({summaryData.daysWithData} ימים)
+              </p>
+              <p className="text-xs text-blue-200/80 bg-blue-500/15 border border-blue-400/20 rounded-lg px-3 py-1.5 inline-block" dir="rtl">
+                ℹ️ {summaryData.episodeNote}
+              </p>
+            </div>
+          ) : summaryData.daysWithData < summaryData.totalDaysInPeriod ?
         <div data-ev-id="ev_ff0161d0aa" className="mt-1">
               <p data-ev-id="ev_4ba443bbb0" className="text-sm text-amber-400">
                 ⚠️ נמצאו נתונים חלקיים: {summaryData.daysWithData} ימים מתוך {summaryData.totalDaysInPeriod}
