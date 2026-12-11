@@ -3,7 +3,7 @@
 const SUPABASE_URL = 'https://bsjjlwqzvgaypcllgmdm.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_fwUSJ_CyaURa4b6uE5DK5g_cnYQkuNs';
 const WU_API_KEY = '38843443ec5f4f7d843443ec5f7f7d0a';
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
+const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 const NTFY_TOPIC = 'reihan-wx-10122026';
 const SYSTEM_UUID = '00000000-0000-0000-0000-000000000000';
 
@@ -191,15 +191,18 @@ async function getTelegramChatId() {
     if (res.ok) {
       const json = await res.json();
       const updates = Array.isArray(json?.result) ? json.result : [];
+      console.log(`Telegram getUpdates returned ${updates.length} update(s).`);
       for (let i = updates.length - 1; i >= 0; i--) {
         const u = updates[i];
-        const chatId = u?.message?.chat?.id ?? u?.my_chat_member?.chat?.id;
+        const chatId = u?.message?.chat?.id ?? u?.edited_message?.chat?.id ?? u?.my_chat_member?.chat?.id;
         if (chatId) {
           await supabaseInsert(TELEGRAM_CHAT_PATH, 'telegram', { chatId: String(chatId), updatedAt: new Date().toISOString() });
           console.log('Discovered and saved Telegram chatId:', chatId);
           return String(chatId);
         }
       }
+    } else {
+      console.warn(`Telegram getUpdates HTTP ${res.status}: ${await res.text()}`);
     }
   } catch (e) {
     console.warn('Failed to fetch Telegram getUpdates:', e.message);
