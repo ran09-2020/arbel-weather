@@ -93,6 +93,7 @@ export default function AdminStats() {
     v.path !== '[תיקון גשם]' &&
     v.path !== '[הגדרת תחנה]' &&
     v.path !== '[התראת שעון]' &&
+    v.path !== '[הגדרת טלגרם]' &&
     (activeTab === 'admin' ? v.path.startsWith('[מנהל]') : !v.path.startsWith('[מנהל]'))
   );
 

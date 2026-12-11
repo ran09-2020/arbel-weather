@@ -26,4 +26,5 @@ jobs:
       - name: Run weather watch notification check
         env:
           FORCE_TEST: ${{ github.event.inputs.force_test || 'false' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         run: node scripts/rain-notify.mjs

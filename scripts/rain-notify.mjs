@@ -1,14 +1,16 @@
-// Automated weather & rain notification script for KC108 watch via ntfy.sh
+// Automated weather & rain notification script for KC108 watch via Telegram (with ntfy fallback)
 
 const SUPABASE_URL = 'https://bsjjlwqzvgaypcllgmdm.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_fwUSJ_CyaURa4b6uE5DK5g_cnYQkuNs';
 const WU_API_KEY = '38843443ec5f4f7d843443ec5f7f7d0a';
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const NTFY_TOPIC = 'reihan-wx-10122026';
 const SYSTEM_UUID = '00000000-0000-0000-0000-000000000000';
 
 const STATION_CONFIG_PATH = '[הגדרת תחנה]';
 const RAIN_OVERRIDE_PATH = '[תיקון גשם]';
 const WATCH_ALERT_PATH = '[התראת שעון]';
+const TELEGRAM_CHAT_PATH = '[הגדרת טלגרם]';
 
 const TEMP_HOURLY_TEST_DATE = '2026-12-10';
 const TEMP_HOURLY_END_HOUR = 14;
@@ -165,7 +167,68 @@ async function fetchCurrentAndHourlyWind(stationId, wuDate, nowMs) {
   };
 }
 
+async function getTelegramChatId() {
+  if (process.env.TELEGRAM_CHAT_ID) {
+    return process.env.TELEGRAM_CHAT_ID;
+  }
+
+  try {
+    const rows = await supabaseGetLatest(TELEGRAM_CHAT_PATH);
+    for (const row of rows) {
+      const parsed = JSON.parse(row.user_agent);
+      if (parsed?.chatId) {
+        return String(parsed.chatId);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  if (!TELEGRAM_BOT_TOKEN) return null;
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates`);
+    if (res.ok) {
+      const json = await res.json();
+      const updates = Array.isArray(json?.result) ? json.result : [];
+      for (let i = updates.length - 1; i >= 0; i--) {
+        const u = updates[i];
+        const chatId = u?.message?.chat?.id ?? u?.my_chat_member?.chat?.id;
+        if (chatId) {
+          await supabaseInsert(TELEGRAM_CHAT_PATH, 'telegram', { chatId: String(chatId), updatedAt: new Date().toISOString() });
+          console.log('Discovered and saved Telegram chatId:', chatId);
+          return String(chatId);
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to fetch Telegram getUpdates:', e.message);
+  }
+
+  return null;
+}
+
 async function sendNtfy(title, message, priority = 'default') {
+  if (TELEGRAM_BOT_TOKEN) {
+    const chatId = await getTelegramChatId();
+    if (!chatId) {
+      throw new Error('Telegram bot token is configured, but no chatId found yet. Send a message to the bot first.');
+    }
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: message,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Telegram sendMessage failed: ${res.status} ${await res.text()}`);
+    }
+    console.log(`Sent Telegram [${title}]: ${message}`);
+    return;
+  }
+
   const res = await fetch(`https://ntfy.sh/${NTFY_TOPIC}`, {
     method: 'POST',
     headers: {
