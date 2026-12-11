@@ -1,4 +1,5 @@
 // Automated weather & rain notification script for KC108 watch via Telegram (with ntfy fallback)
+import https from 'node:https';
 
 const SUPABASE_URL = 'https://bsjjlwqzvgaypcllgmdm.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_fwUSJ_CyaURa4b6uE5DK5g_cnYQkuNs';
@@ -167,6 +168,38 @@ async function fetchCurrentAndHourlyWind(stationId, wuDate, nowMs) {
   };
 }
 
+function telegramApiCall(method, payloadObj = null) {
+  return new Promise((resolve, reject) => {
+    const bodyStr = payloadObj ? JSON.stringify(payloadObj) : null;
+    const req = https.request(
+      {
+        hostname: 'api.telegram.org',
+        path: `/bot${TELEGRAM_BOT_TOKEN}/${method}`,
+        method: bodyStr ? 'POST' : 'GET',
+        family: 4, // Force IPv4 to avoid broken IPv6 routes on cloud runners
+        headers: bodyStr
+          ? {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(bodyStr),
+            }
+          : undefined,
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => {
+          data += chunk;
+        });
+        res.on('end', () => {
+          resolve({ status: res.statusCode || 0, body: data });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (bodyStr) req.write(bodyStr);
+    req.end();
+  });
+}
+
 async function getTelegramChatId() {
   if (process.env.TELEGRAM_CHAT_ID) {
     return process.env.TELEGRAM_CHAT_ID;
@@ -187,9 +220,9 @@ async function getTelegramChatId() {
   if (!TELEGRAM_BOT_TOKEN) return null;
 
   try {
-    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates`);
-    if (res.ok) {
-      const json = await res.json();
+    const res = await telegramApiCall('getUpdates');
+    if (res.status >= 200 && res.status < 300) {
+      const json = JSON.parse(res.body);
       const updates = Array.isArray(json?.result) ? json.result : [];
       console.log(`Telegram getUpdates returned ${updates.length} update(s).`);
       for (let i = updates.length - 1; i >= 0; i--) {
@@ -202,10 +235,10 @@ async function getTelegramChatId() {
         }
       }
     } else {
-      console.warn(`Telegram getUpdates HTTP ${res.status}: ${await res.text()}`);
+      console.warn(`Telegram getUpdates HTTP ${res.status}: ${res.body}`);
     }
   } catch (e) {
-    console.warn('Failed to fetch Telegram getUpdates:', e.message);
+    console.warn('Failed to fetch Telegram getUpdates:', e?.cause?.message || e.message);
   }
 
   return null;
@@ -217,16 +250,12 @@ async function sendNtfy(title, message, priority = 'default') {
     if (!chatId) {
       throw new Error('Telegram bot token is configured, but no chatId found yet. Send a message to the bot first.');
     }
-    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: message,
-      }),
+    const res = await telegramApiCall('sendMessage', {
+      chat_id: chatId,
+      text: message,
     });
-    if (!res.ok) {
-      throw new Error(`Telegram sendMessage failed: ${res.status} ${await res.text()}`);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Telegram sendMessage failed: ${res.status} ${res.body}`);
     }
     console.log(`Sent Telegram [${title}]: ${message}`);
     return;
