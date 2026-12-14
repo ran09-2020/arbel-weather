@@ -315,13 +315,22 @@ async function main() {
   const rainToday = await getAdjustedRain(dateKey, obs.metric?.precipTotal);
   const avgWindStr = avgWindHour !== null && avgWindHour !== undefined ? `${avgWindHour}` : '--';
 
-  const summaryLine = `ריחן: ${temp}° | גשם: ${rainToday.toFixed(1)} מ״מ | רוח: ${wind} קמ״ש (ממוצע שעה: ${avgWindStr})`;
+  const formatWatchMessage = (headerText) => {
+    const rlm = '\u200F';
+    return [
+      `${rlm}${headerText}`,
+      `${rlm}טמפ׳: ${temp}°`,
+      `${rlm}גשם: ${rainToday.toFixed(1)} מ״מ`,
+      `${rlm}רוח: ${wind} קמ״ש`,
+      `${rlm}ממוצע שעה: ${avgWindStr} קמ״ש`,
+    ].join('\n');
+  };
   let stateChanged = false;
 
   // 1. Fixed daily 06:30 morning notification (window 06:25-07:15 to tolerate cron jitter)
   const inMorningWindow = (hour === 6 && minute >= 25) || (hour === 7 && minute <= 15);
   if (inMorningWindow && !state.morningSent) {
-    await sendNtfy('Reihan Morning Weather', `בוקר טוב! ${summaryLine}`);
+    await sendNtfy('Reihan Morning Weather', formatWatchMessage('תחנת ריחן • בוקר טוב'));
     state.morningSent = true;
     stateChanged = true;
   }
@@ -329,14 +338,14 @@ async function main() {
   // 2. Smart rain notifications (>= 0.5mm start, then every 5mm step: 5, 10, 15, ...)
   const currentStep = Math.floor(rainToday / 5) * 5;
   if (rainToday >= 0.5 && !state.rainStartSent) {
-    await sendNtfy('Reihan Rain Start', `התחיל גשם! ${summaryLine}`, 'high');
+    await sendNtfy('Reihan Rain Start', formatWatchMessage('תחנת ריחן • התחיל גשם!'), 'high');
     state.rainStartSent = true;
     if (currentStep >= 5) {
       state.lastRainStep = currentStep;
     }
     stateChanged = true;
   } else if (currentStep >= 5 && currentStep > state.lastRainStep) {
-    await sendNtfy(`Reihan Rain ${currentStep}mm`, `מדרגת ${currentStep} מ״מ! ${summaryLine}`, 'high');
+    await sendNtfy(`Reihan Rain ${currentStep}mm`, formatWatchMessage(`תחנת ריחן • ${currentStep} מ״מ`), 'high');
     state.lastRainStep = currentStep;
     stateChanged = true;
   }
@@ -351,7 +360,7 @@ async function main() {
       state.hourlyTestHours.push(hour);
       stateChanged = true;
     }
-    await sendNtfy(`Reihan Hourly (${String(hour).padStart(2, '0')}:00)`, summaryLine);
+    await sendNtfy(`Reihan Hourly (${String(hour).padStart(2, '0')}:00)`, formatWatchMessage('תחנת ריחן'));
   }
 
   if (stateChanged) {
