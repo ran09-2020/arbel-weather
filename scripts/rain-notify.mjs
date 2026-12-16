@@ -293,6 +293,7 @@ async function main() {
     hourlyTestHours: [],
     special0730Sent: false,
     special0745Sent: false,
+    special0750Sent: false,
   };
 
   if (stateRows.length > 0) {
@@ -307,6 +308,7 @@ async function main() {
           hourlyTestHours: Array.isArray(parsed.hourlyTestHours) ? parsed.hourlyTestHours : [],
           special0730Sent: Boolean(parsed.special0730Sent),
           special0745Sent: Boolean(parsed.special0745Sent),
+          special0750Sent: Boolean(parsed.special0750Sent),
         };
       }
     } catch {
@@ -325,7 +327,7 @@ async function main() {
       `${rlm}${headerText}`,
       `${rlm}טמפ׳: ${temp} מ"צ`,
       `${rlm}גשם: ${rainToday.toFixed(1)} מ"מ`,
-      `${rlm}רוח: ${wind} (ממוצע ${avgWindStr}) קמ"ש`,
+      `${rlm}רוח: ${wind} קמ"ש, ממוצע ${avgWindStr}`,
     ].join('\n');
   };
   let stateChanged = false;
@@ -333,36 +335,41 @@ async function main() {
   // 1. Fixed daily 06:30 morning notification (window 06:25-07:15 to tolerate cron jitter)
   const inMorningWindow = (hour === 6 && minute >= 25) || (hour === 7 && minute <= 15);
   if (inMorningWindow && !state.morningSent) {
-    await sendNtfy('Reihan Morning Weather', formatWatchMessage('תחנת ריחן • בוקר טוב'));
+    await sendNtfy('Reihan Morning Weather', formatWatchMessage('בוקר טוב מתחנת ריחן'));
     state.morningSent = true;
     stateChanged = true;
   }
 
-  // One-time special alert on 2026-12-16 at 07:30 Israel time
+  // One-time special alerts on 2026-12-16
   if (dateKey === '2026-12-16' && hour === 7 && minute >= 25 && minute <= 39 && !state.special0730Sent) {
-    await sendNtfy('Reihan 07:30 Check', formatWatchMessage('תחנת ריחן • בדיקת בוקר'));
+    await sendNtfy('Reihan 07:30 Check', formatWatchMessage('בדיקת בוקר מתחנת ריחן'));
     state.special0730Sent = true;
     stateChanged = true;
   }
 
-  // One-time special alert on 2026-12-16 at 07:45 Israel time
-  if (dateKey === '2026-12-16' && hour === 7 && minute >= 40 && minute <= 55 && !state.special0745Sent) {
-    await sendNtfy('Reihan 07:45 Check', formatWatchMessage('תחנת ריחן • בדיקה'));
+  if (dateKey === '2026-12-16' && hour === 7 && minute >= 40 && minute <= 47 && !state.special0745Sent) {
+    await sendNtfy('Reihan 07:45 Check', formatWatchMessage('בדיקת תחנת ריחן'));
     state.special0745Sent = true;
+    stateChanged = true;
+  }
+
+  if (dateKey === '2026-12-16' && ((hour === 7 && minute >= 48) || (hour === 8 && minute <= 10)) && !state.special0750Sent) {
+    await sendNtfy('Reihan 07:50 Check', formatWatchMessage('בדיקת תחנת ריחן'));
+    state.special0750Sent = true;
     stateChanged = true;
   }
 
   // 2. Smart rain notifications (>= 0.5mm start, then every 5mm step: 5, 10, 15, ...)
   const currentStep = Math.floor(rainToday / 5) * 5;
   if (rainToday >= 0.5 && !state.rainStartSent) {
-    await sendNtfy('Reihan Rain Start', formatWatchMessage('תחנת ריחן • התחיל גשם!'), 'high');
+    await sendNtfy('Reihan Rain Start', formatWatchMessage('התחיל גשם בתחנת ריחן'), 'high');
     state.rainStartSent = true;
     if (currentStep >= 5) {
       state.lastRainStep = currentStep;
     }
     stateChanged = true;
   } else if (currentStep >= 5 && currentStep > state.lastRainStep) {
-    await sendNtfy(`Reihan Rain ${currentStep}mm`, formatWatchMessage(`תחנת ריחן • ${currentStep} מ״מ`), 'high');
+    await sendNtfy(`Reihan Rain ${currentStep}mm`, formatWatchMessage(`גשם ${currentStep} מ"מ בתחנת ריחן`), 'high');
     state.lastRainStep = currentStep;
     stateChanged = true;
   }
