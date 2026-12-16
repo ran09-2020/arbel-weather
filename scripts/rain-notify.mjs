@@ -291,6 +291,7 @@ async function main() {
     rainStartSent: false,
     lastRainStep: 0,
     hourlyTestHours: [],
+    special0730Sent: false,
   };
 
   if (stateRows.length > 0) {
@@ -303,6 +304,7 @@ async function main() {
           rainStartSent: Boolean(parsed.rainStartSent),
           lastRainStep: Number(parsed.lastRainStep ?? 0),
           hourlyTestHours: Array.isArray(parsed.hourlyTestHours) ? parsed.hourlyTestHours : [],
+          special0730Sent: Boolean(parsed.special0730Sent),
         };
       }
     } catch {
@@ -332,6 +334,13 @@ async function main() {
   if (inMorningWindow && !state.morningSent) {
     await sendNtfy('Reihan Morning Weather', formatWatchMessage('תחנת ריחן • בוקר טוב'));
     state.morningSent = true;
+    stateChanged = true;
+  }
+
+  // One-time special alert on 2026-12-16 at 07:30 Israel time
+  if (dateKey === '2026-12-16' && hour === 7 && minute >= 25 && minute <= 45 && !state.special0730Sent) {
+    await sendNtfy('Reihan 07:30 Check', formatWatchMessage('תחנת ריחן • בדיקת 07:30'));
+    state.special0730Sent = true;
     stateChanged = true;
   }
 
