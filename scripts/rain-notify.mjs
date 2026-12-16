@@ -323,7 +323,7 @@ async function main() {
     const rlm = '\u200F';
     return [
       `${rlm}${headerText}`,
-      `${rlm}טמפ׳: ${temp} מעלות`,
+      `${rlm}טמפ׳: ${temp} מ"צ`,
       `${rlm}גשם: ${rainToday.toFixed(1)} מ"מ`,
       `${rlm}רוח: ${wind} (ממוצע ${avgWindStr}) קמ"ש`,
     ].join('\n');
