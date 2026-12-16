@@ -292,6 +292,7 @@ async function main() {
     lastRainStep: 0,
     hourlyTestHours: [],
     special0730Sent: false,
+    special0745Sent: false,
   };
 
   if (stateRows.length > 0) {
@@ -305,6 +306,7 @@ async function main() {
           lastRainStep: Number(parsed.lastRainStep ?? 0),
           hourlyTestHours: Array.isArray(parsed.hourlyTestHours) ? parsed.hourlyTestHours : [],
           special0730Sent: Boolean(parsed.special0730Sent),
+          special0745Sent: Boolean(parsed.special0745Sent),
         };
       }
     } catch {
@@ -321,10 +323,9 @@ async function main() {
     const rlm = '\u200F';
     return [
       `${rlm}${headerText}`,
-      `${rlm}טמפ׳: ${temp}°`,
-      `${rlm}גשם: ${rainToday.toFixed(1)} מ״מ`,
-      `${rlm}רוח: ${wind} קמ״ש`,
-      `${rlm}ממוצע שעה: ${avgWindStr} קמ״ש`,
+      `${rlm}טמפ׳: ${temp} מעלות`,
+      `${rlm}גשם: ${rainToday.toFixed(1)} מ"מ`,
+      `${rlm}רוח: ${wind} (ממוצע ${avgWindStr}) קמ"ש`,
     ].join('\n');
   };
   let stateChanged = false;
@@ -338,9 +339,16 @@ async function main() {
   }
 
   // One-time special alert on 2026-12-16 at 07:30 Israel time
-  if (dateKey === '2026-12-16' && hour === 7 && minute >= 25 && minute <= 45 && !state.special0730Sent) {
-    await sendNtfy('Reihan 07:30 Check', formatWatchMessage('תחנת ריחן • בדיקת 07:30'));
+  if (dateKey === '2026-12-16' && hour === 7 && minute >= 25 && minute <= 39 && !state.special0730Sent) {
+    await sendNtfy('Reihan 07:30 Check', formatWatchMessage('תחנת ריחן • בדיקת בוקר'));
     state.special0730Sent = true;
+    stateChanged = true;
+  }
+
+  // One-time special alert on 2026-12-16 at 07:45 Israel time
+  if (dateKey === '2026-12-16' && hour === 7 && minute >= 40 && minute <= 55 && !state.special0745Sent) {
+    await sendNtfy('Reihan 07:45 Check', formatWatchMessage('תחנת ריחן • בדיקה'));
+    state.special0745Sent = true;
     stateChanged = true;
   }
 
